@@ -1,0 +1,304 @@
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>带声音的模拟与数字时钟</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://cdn.jsdelivr.net/npm/font-awesome@4.7.0/css/font-awesome.min.css" rel="stylesheet">
+
+  <!-- 配置Tailwind自定义颜色 -->
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            'clock-bg': '#02eaff', // 浅灰蓝色背景
+            'hour-hand': '#ffd700', // 金黄色时针
+            'minute-hand': '#32cd32', // 绿色分针
+            'second-hand': '#ff0000', // 红色秒针
+            'clock-face': '#ffffff', // 钟面白色
+            'digit-bg': '#334155', // 数字时钟背景
+          },
+        }
+      }
+    }
+  </script>
+
+  <style type="text/tailwindcss">
+    @layer utilities {
+      .content-auto {
+        content-visibility: auto;
+      }
+      .clock-shadow {
+        box-shadow: 0 8px 30px rgba(0, 0, 0, 0.15);
+      }
+      .hand-transition {
+        transition: transform 0.1s cubic-bezier(0.1, 2.7, 0.58, 1);
+      }
+      .sound-toggle {
+        cursor: pointer;
+        transition: all 0.3s ease;
+      }
+      .sound-toggle:hover {
+        transform: scale(1.1);
+      }
+    }
+  </style>
+</head>
+<body class="bg-clock-bg min-h-screen flex flex-col items-center justify-center p-4">
+<div class="text-center mb-8">
+  <h1 class="text-[clamp(1.8rem,4vw,2.5rem)] font-bold text-gray-800">时钟</h1>
+  <p class="text-gray-600 mt-2">
+    <span id="sound-status" class="font-medium">声音开启</span>
+    <button id="toggle-sound" class="sound-toggle ml-2 text-gray-700">
+      <i class="fa fa-volume-up"></i>
+    </button>
+  </p>
+</div>
+
+<!-- 时钟容器 - 垂直布局 -->
+<div class="flex flex-col items-center gap-8">
+  <!-- 模拟时钟 -->
+  <div class="relative">
+    <div id="analog-clock" class="w-[280px] h-[280px] md:w-[350px] md:h-[350px] rounded-full bg-clock-face clock-shadow relative overflow-hidden">
+      <!-- 时钟刻度和数字将通过JS生成 -->
+
+      <!-- 时针 -->
+      <div id="hour-hand" class="absolute w-[4px] h-[30%] bg-hour-hand rounded-full origin-bottom left-1/2 -translate-x-1/2 bottom-1/2 hand-transition"></div>
+
+      <!-- 分针 -->
+      <div id="minute-hand" class="absolute w-[3px] h-[40%] bg-minute-hand rounded-full origin-bottom left-1/2 -translate-x-1/2 bottom-1/2 hand-transition"></div>
+
+      <!-- 秒针 -->
+      <div id="second-hand" class="absolute w-[2px] h-[45%] bg-second-hand rounded-full origin-bottom left-1/2 -translate-x-1/2 bottom-1/2 hand-transition"></div>
+
+      <!-- 中心圆点 -->
+      <div class="absolute w-[12px] h-[12px] bg-gray-800 rounded-full left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-10"></div>
+    </div>
+  </div>
+
+  <!-- 数字时钟 -->
+  <div id="digital-clock" class="w-[280px] md:w-[400px] h-[100px] md:h-[120px] rounded-full bg-digit-bg clock-shadow flex items-center justify-between px-6 md:px-10 text-white">
+    <div class="flex items-center gap-2 md:gap-4">
+      <span id="digital-hours" class="text-[clamp(1.5rem,5vw,2.5rem)] font-bold text-hour-hand">00</span>
+      <span class="text-[clamp(1.5rem,5vw,2.5rem)]">:</span>
+      <span id="digital-minutes" class="text-[clamp(1.5rem,5vw,2.5rem)] font-bold text-minute-hand">49</span>
+      <span class="text-[clamp(1.5rem,5vw,2.5rem)]">:</span>
+      <span id="digital-seconds" class="text-[clamp(1.5rem,5vw,2.5rem)] font-bold text-second-hand">00</span>
+    </div>
+    <div class="text-right">
+      <div id="date-year" class="text-sm md:text-base">2023年</div>
+      <div id="weekday" class="text-sm md:text-base">星期一</div>
+    </div>
+  </div>
+</div>
+
+<footer class="mt-10 text-gray-600 text-sm">
+  <p>实时时钟展示 © <span id="current-year">2023</span></p>
+</footer>
+
+<script>
+  // 音频上下文和声音状态
+  let audioContext;//音频上下文
+  let soundEnabled = true;//声音开关
+  const soundToggle = document.getElementById('toggle-sound');//声音切换按钮
+  const soundStatus = document.getElementById('sound-status');//声音状态
+  let lastSecond = -1; // 用于跟踪上一秒，避免重复播放声音
+
+  // 初始化音频上下文（需要用户交互）
+  function initAudioContext() {
+    if (!audioContext) {//如果音频上下文不存在
+      try {
+        window.AudioContext = window.AudioContext || window.webkitAudioContext;//如果浏览器不支持AudioContext，使用webkitAudioContext
+        audioContext = new AudioContext();
+      } catch (e) {
+        console.error("Web Audio API 不受支持:", e);
+        soundEnabled = false;//声音开关设为false
+        updateSoundUI();
+      }
+    }
+  }
+
+  // 播放"哒"声
+  function playTickSound() {
+    if (!soundEnabled || !audioContext) return;
+
+    // 确保音频上下文处于活动状态
+    if (audioContext.state === 'suspended') {
+      audioContext.resume();
+    }
+
+    const oscillator = audioContext.createOscillator();
+    const gainNode = audioContext.createGain();
+
+    oscillator.connect(gainNode);
+    gainNode.connect(audioContext.destination);
+
+    // 设置声音参数 - 模拟"哒"声
+    oscillator.type = 'sine';
+    oscillator.frequency.setValueAtTime(800, audioContext.currentTime); // 起始频率
+    oscillator.frequency.exponentialRampToValueAtTime(20, audioContext.currentTime + 0.1); // 快速降低频率
+
+    // 音量设置
+    gainNode.gain.setValueAtTime(0.1, audioContext.currentTime);
+    gainNode.gain.exponentialRampToValueAtTime(0.001, audioContext.currentTime + 0.1);
+
+    // 播放声音
+    oscillator.start();
+    oscillator.stop(audioContext.currentTime + 0.1);
+  }
+
+  // 切换声音开关
+  function toggleSound() {
+    soundEnabled = !soundEnabled;//切换声音开关
+    updateSoundUI();
+  }
+
+  // 更新声音开关UI
+  function updateSoundUI() {
+    if (soundEnabled) {
+      soundStatus.textContent = "声音开启";
+      soundToggle.innerHTML = '<i class="fa fa-volume-up"></i>';
+    } else {
+      soundStatus.textContent = "声音关闭";
+      soundToggle.innerHTML = '<i class="fa fa-volume-off"></i>';
+    }
+  }
+
+  // 生成模拟时钟的刻度和数字
+  function createClockMarkings() {
+    const clock = document.getElementById('analog-clock');
+    const clockSize = clock.offsetWidth;
+    const center = clockSize / 2;
+
+    // 创建12个小时刻度和数字
+    for (let i = 1; i <= 12; i++) {
+      const angle = (i * 30) * Math.PI / 180; // 每个小时30度
+      const radius = center - 20;
+
+      // 计算刻度位置
+      const x = center + radius * Math.sin(angle);
+      const y = center - radius * Math.cos(angle);
+
+      // 创建刻度点
+      const mark = document.createElement('div');
+      mark.className = 'absolute rounded-full';
+      mark.style.width = '8px';
+      mark.style.height = '8px';
+      mark.style.backgroundColor = '#ffd700'; // 所有小时刻度点都为金黄色
+      mark.style.left = `${x - 4}px`; // 减去一半宽度使中心点对准
+      mark.style.top = `${y - 4}px`; // 减去一半高度使中心点对准
+      clock.appendChild(mark);
+
+      // 创建数字
+      const number = document.createElement('div');
+      number.className = 'absolute text-gray-800 font-bold';
+      number.textContent = i;
+      number.style.fontSize = '16px';
+      number.style.width = '20px';
+      number.style.textAlign = 'center';
+
+      // 数字位置稍微比刻度靠外一点
+      const numRadius = radius - 20;
+      const numX = center + numRadius * Math.sin(angle);
+      const numY = center - numRadius * Math.cos(angle);
+
+      number.style.left = `${numX - 10}px`; // 减去一半宽度
+      number.style.top = `${numY - 10}px`; // 减去一半高度
+      clock.appendChild(number);
+    }
+
+    // 创建分钟刻度（每度一个小刻度）
+    for (let i = 0; i < 60; i++) {
+      // 跳过已经有小时刻度的位置
+      if (i % 5 === 0) continue;
+
+      const angle = (i * 6) * Math.PI / 180; // 每分钟6度
+      const radius = center - 15;
+      const smallRadius = center - 10;
+
+      // 计算刻度位置
+      const x1 = center + radius * Math.sin(angle);
+      const y1 = center - radius * Math.cos(angle);
+      const x2 = center + smallRadius * Math.sin(angle);
+      const y2 = center - smallRadius * Math.cos(angle);
+
+      // 创建分钟刻度线
+      const minuteMark = document.createElement('div');
+      minuteMark.className = 'absolute bg-gray-300';
+      minuteMark.style.width = '1px';
+      minuteMark.style.height = '5px';
+      minuteMark.style.left = `${x1}px`;
+      minuteMark.style.top = `${y1}px`;
+      minuteMark.style.transformOrigin = '0 0';
+      minuteMark.style.transform = `rotate(${i * 6}deg)`;
+
+      clock.appendChild(minuteMark);
+    }
+  }
+
+  // 更新时钟指针位置并播放滴答声
+  function updateClock() {
+    const now = new Date();
+    const seconds = now.getSeconds();
+
+    // 只有当秒数变化时才播放声音
+    if (seconds !== lastSecond) {
+      lastSecond = seconds;
+      playTickSound();
+    }
+
+    // 计算角度（秒针、分针、时针）
+    const secondsAngle = (seconds * 6);
+
+    const minutes = now.getMinutes();
+    const minutesAngle = (minutes * 6 + seconds * 0.1);
+
+    const hours = now.getHours() % 12;
+    const hoursAngle = (hours * 30 + minutes * 0.5);
+
+    // 更新模拟时钟指针
+    document.getElementById('hour-hand').style.transform = `rotate(${hoursAngle}deg)`;
+    document.getElementById('minute-hand').style.transform = `rotate(${minutesAngle}deg)`;
+    document.getElementById('second-hand').style.transform = `rotate(${secondsAngle}deg)`;
+
+    // 更新数字时钟
+    const digitalHours = String(hours).padStart(2, '0');
+    const digitalMinutes = String(minutes).padStart(2, '0');
+    const digitalSeconds = String(seconds).padStart(2, '0');
+
+    document.getElementById('digital-hours').textContent = digitalHours;
+    document.getElementById('digital-minutes').textContent = digitalMinutes;
+    document.getElementById('digital-seconds').textContent = digitalSeconds;
+
+    // 更新日期和星期
+    const year = now.getFullYear();
+    const month = now.getMonth() + 1;
+    const date = now.getDate();
+    const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+    const weekday = weekdays[now.getDay()];
+
+    document.getElementById('date-year').textContent = `${year}年${month}月${date}日`;
+    document.getElementById('weekday').textContent = weekday;
+    document.getElementById('current-year').textContent = year;
+  }
+
+  // 初始化
+  window.addEventListener('load', () => {
+    createClockMarkings();
+    updateClock();
+
+    // 每秒更新一次
+    setInterval(updateClock, 1000);
+
+    // 声音控制事件监听
+    soundToggle.addEventListener('click', toggleSound);
+
+    // 为了绕过浏览器自动播放限制，需要用户交互后才能初始化音频
+    document.body.addEventListener('click', initAudioContext, { once: true });//点击初始化音频上下文
+    document.body.addEventListener('touchstart', initAudioContext, { once: true });//触摸初始化音频上下文
+
+  });
+</script>
+</body>
+</html>
